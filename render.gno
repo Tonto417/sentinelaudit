@@ -19,7 +19,9 @@ resolved++
 }
 
 b.WriteString("- Total commitments: " + strconv.Itoa(total) + "\n")
-b.WriteString("- Resolved attestations: " + strconv.Itoa(resolved) + "\n\n")
+b.WriteString("- Resolved attestations: " + strconv.Itoa(resolved) + "\n")
+b.WriteString("- Active escrowed bounty: `" + strconv.FormatInt(totalEscrow, 10) + "ugnot`\n")
+b.WriteString("- Total paid out: `" + strconv.FormatInt(totalPaidOut, 10) + "ugnot`\n\n")
 
 if strings.HasPrefix(path, "finding/") {
 idStr := strings.TrimPrefix(path, "finding/")
@@ -37,6 +39,7 @@ b.WriteString("## Finding #" + strconv.FormatUint(found.ID, 10) + "\n\n")
 b.WriteString("- Target: `" + found.TargetPkg + "`\n")
 b.WriteString("- Severity: `" + found.Severity + "`\n")
 b.WriteString("- Status: `" + found.Status + "`\n")
+b.WriteString("- Escrowed Bounty: `" + strconv.FormatInt(found.Escrow, 10) + "ugnot`\n")
 b.WriteString("- Reporter: `" + found.Reporter.String() + "`\n")
 b.WriteString("- Commitment: `" + found.CommitHex + "`\n")
 b.WriteString("- Summary: " + found.Summary + "\n")
@@ -53,7 +56,7 @@ return b.String()
 }
 
 for _, f := range findings {
-b.WriteString("- **#" + strconv.FormatUint(f.ID, 10) + "** [`" + f.Severity + "` / `" + f.Status + "`] `" + f.TargetPkg + "` — " + f.Summary + "\n")
+b.WriteString("- **#" + strconv.FormatUint(f.ID, 10) + "** [`" + f.Severity + "` / `" + f.Status + "` / `" + strconv.FormatInt(f.Escrow, 10) + "ugnot`] `" + f.TargetPkg + "` — " + f.Summary + "\n")
 }
 return b.String()
 }

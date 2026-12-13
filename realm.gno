@@ -26,14 +26,17 @@ Summary    string
 CommitHex  string
 Disclosure string
 Reporter   address
+Sponsor    address
 Escrow     int64
 Status     string
 Height     int64
 }
 
 var (
-nextID   uint64
-findings []*Finding
+nextID       uint64
+findings     []*Finding
+totalEscrow  int64
+totalPaidOut int64
 )
 
 func validSeverity(sev string) bool {
@@ -59,6 +62,26 @@ return f
 return nil
 }
 
+// unallocatedUgnot returns coins currently held by the realm that are not yet
+// assigned to an active escrowed finding.
+func unallocatedUgnot(realmAddr address) int64 {
+roBank := banker.NewReadonlyBanker()
+bal := roBank.GetCoins(realmAddr).AmountOf("ugnot")
+unallocated := bal - totalEscrow
+if unallocated < 0 {
+return 0
+}
+return unallocated
+}
+
+func sendUgnot(cur realm, to address, amount int64) {
+if amount <= 0 {
+return
+}
+realmBank := banker.NewBanker(banker.BankerTypeRealmSend, cur)
+realmBank.SendCoins(cur.Address(), to, chain.NewCoins(chain.NewCoin("ugnot", amount)))
+}
+
 func SubmitCommitment(cur realm, targetPkg, severity, commitHex, summary string) uint64 {
 caller := cur.Previous().Address()
 targetPkg = strings.TrimSpace(targetPkg)
@@ -79,11 +102,8 @@ if summary == "" {
 panic(errors.New("summary cannot be empty"))
 }
 
-roBank := banker.NewReadonlyBanker()
-bounty := roBank.GetCoins(cur.Address()).AmountOf("ugnot")
-if bounty < 0 {
-bounty = 0
-}
+bounty := unallocatedUgnot(cur.Address())
+totalEscrow += bounty
 
 nextID++
 f := &Finding{
@@ -93,9 +113,13 @@ Severity:  severity,
 Summary:   summary,
 CommitHex: commitHex,
 Reporter:  caller,
+Sponsor:   caller,
 Escrow:    bounty,
 Status:    StatusCommitted,
 Height:    runtime.ChainHeight(),
+}
+if bounty > 0 {
+f.Sponsor = caller
 }
 findings = append(findings, f)
 
@@ -108,6 +132,35 @@ chain.Emit(
 "escrow_ugnot", strconv.FormatInt(bounty, 10),
 )
 return f.ID
+}
+
+// FundFinding locks any newly sent unallocated ugnot in the realm into finding `id`.
+func FundFinding(cur realm, id uint64) int64 {
+f := findByID(id)
+if f == nil {
+panic(errors.New("finding not found"))
+}
+if f.Status == StatusResolved || f.Status == StatusRefunded {
+panic(errors.New("cannot fund finalized finding"))
+}
+
+added := unallocatedUgnot(cur.Address())
+if added <= 0 {
+panic(errors.New("no unallocated ugnot sent to realm"))
+}
+
+f.Escrow += added
+f.Sponsor = cur.Previous().Address()
+totalEscrow += added
+
+chain.Emit(
+"FindingFunded",
+"id", strconv.FormatUint(id, 10),
+"funder", f.Sponsor.String(),
+"added_ugnot", strconv.FormatInt(added, 10),
+"total_escrow_ugnot", strconv.FormatInt(f.Escrow, 10),
+)
+return f.Escrow
 }
 
 func AcknowledgeFinding(cur realm, id uint64, note string) {
@@ -145,8 +198,12 @@ f.Status = StatusResolved
 payout := f.Escrow
 f.Escrow = 0
 if payout > 0 {
-realmBank := banker.NewBanker(banker.BankerTypeRealmSend, cur)
-realmBank.SendCoins(cur.Address(), f.Reporter, chain.NewCoins(chain.NewCoin("ugnot", payout)))
+totalEscrow -= payout
+if totalEscrow < 0 {
+totalEscrow = 0
+}
+totalPaidOut += payout
+sendUgnot(cur, f.Reporter, payout)
 }
 
 chain.Emit(
@@ -163,8 +220,9 @@ f := findByID(id)
 if f == nil {
 panic(errors.New("finding not found"))
 }
-if cur.Previous().Address() != f.Reporter {
-panic(errors.New("only reporter can request refund"))
+caller := cur.Previous().Address()
+if caller != f.Reporter && caller != f.Sponsor {
+panic(errors.New("only reporter or sponsor can request refund"))
 }
 if f.Status == StatusResolved || f.Status == StatusRefunded {
 panic(errors.New("finding already finalized"))
@@ -174,14 +232,17 @@ refund := f.Escrow
 f.Escrow = 0
 f.Status = StatusRefunded
 if refund > 0 {
-realmBank := banker.NewBanker(banker.BankerTypeRealmSend, cur)
-realmBank.SendCoins(cur.Address(), f.Reporter, chain.NewCoins(chain.NewCoin("ugnot", refund)))
+totalEscrow -= refund
+if totalEscrow < 0 {
+totalEscrow = 0
+}
+sendUgnot(cur, f.Sponsor, refund)
 }
 
 chain.Emit(
 "EscrowRefunded",
 "id", strconv.FormatUint(id, 10),
-"reporter", f.Reporter.String(),
+"recipient", f.Sponsor.String(),
 "refund_ugnot", strconv.FormatInt(refund, 10),
 )
 }
